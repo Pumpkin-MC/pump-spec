@@ -1,7 +1,7 @@
 # PUMP Format Specification
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
-[![Specification Version](https://img.shields.io/badge/spec-v1.0.0-green.svg)](SPEC.md)
+[![Specification Version](https://img.shields.io/badge/spec-v1.1.0-green.svg)](SPEC.md)
 
 This repository contains the normative standard specification, data layout definitions, and architectural documentation for **PUMP**, a high-performance, crash-resilient Minecraft world region container and chunk storage architecture developed by [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin).
 
@@ -34,8 +34,8 @@ The complete, formal specification is maintained in [**SPEC.md**](SPEC.md):
   - Sector layout, 256-byte superblock (`PumpSuperblock`), 1024-entry location table (`PumpChunkEntry`), allocation bitmap, and file truncation.
 - [Chapter 4: Compression Envelope & Frame Format](SPEC.md#chapter-4-compression-envelope--frame-format)
   - 12-byte frame header (`PumpChunkFrameHeader`), Zstandard streaming decompression, and XXH64 integrity validation.
-- [Chapter 5: Native Chunk Payload Schema (`PCHK` v1)](SPEC.md#chapter-5-native-chunk-payload-schema-pchk-v1)
-  - Header (`PumpChunkHeader`), packed heightmaps, homogeneous/indexed/dense block and biome palettes, nibble-packed lighting buffers, scheduled tick queues, block entities, and custom extension compounds.
+- [Chapter 5: Native Chunk Payload Schema (`PCHK` v4)](SPEC.md#chapter-5-native-chunk-payload-schema-pchk-v4)
+  - Header (`PumpChunkHeader`), packed heightmaps, chunk-local key tables (block states, biomes, tick targets), homogeneous/indexed/dense palettes, full/uniform lighting layers, scheduled tick queues, block entities, custom data, and preserved Anvil root tags.
 - [Chapter 6: Transaction Lifecycle & Consistency Model](SPEC.md#chapter-6-transaction-lifecycle--consistency-model)
   - Formal read sequence, phased atomic commit protocol with hardware write barriers, and crash consistency proofs.
 - [Chapter 7: Security Considerations & Resource Bounds](SPEC.md#chapter-7-security-considerations--resource-bounds)

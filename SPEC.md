@@ -1,7 +1,7 @@
 # The PUMP World Region & Chunk Storage Format Specification
 
-**Document Version:** 1.0.0 (Release)  
-**Specification Status:** Ratified Standard  
+**Document Version:** 1.1.0 (Draft)  
+**Specification Status:** Draft Standard  
 **Target Architecture:** Minecraft: Java Edition World Storage  
 **Standard Authority:** Pumpkin Project / Pumpkin Contributors  
 **License:** [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)  
@@ -35,17 +35,25 @@ This document defines the normative specification for the **PUMP** storage archi
   - [4.1 Frame Header (`PumpChunkFrameHeader`)](#41-frame-header-pumpchunkframeheader)
   - [4.2 Compression Subsystem (Zstandard)](#42-compression-subsystem-zstandard)
   - [4.3 Integrity Verification (XXH64)](#43-integrity-verification-xxh64)
-- [Chapter 5: Native Chunk Payload Schema (`PCHK` v1)](#chapter-5-native-chunk-payload-schema-pchk-v1)
+  - [4.4 Payload Discriminator](#44-payload-discriminator)
+- [Chapter 5: Native Chunk Payload Schema (`PCHK` v4)](#chapter-5-native-chunk-payload-schema-pchk-v4)
   - [5.1 Chunk Payload Header (`PumpChunkHeader`)](#51-chunk-payload-header-pumpchunkheader)
   - [5.2 Packed Heightmaps](#52-packed-heightmaps)
-  - [5.3 Sub-Chunk Section Stack](#53-sub-chunk-section-stack)
-    - [5.3.1 Section Geometry](#531-section-geometry)
-    - [5.3.2 Block State Palette and Data](#532-block-state-palette-and-data)
-    - [5.3.3 Biome Palette and Data](#533-biome-palette-and-data)
-    - [5.3.4 Nibble Lighting Arrays](#534-nibble-lighting-arrays)
-  - [5.4 Scheduled Tick Queues](#54-scheduled-tick-queues)
-  - [5.5 Block Entity Storage](#55-block-entity-storage)
-  - [5.6 Custom Metadata Extension](#56-custom-metadata-extension)
+  - [5.3 Chunk Registry Tables](#53-chunk-registry-tables)
+    - [5.3.1 String Encoding (`PumpString`)](#531-string-encoding-pumpstring)
+    - [5.3.2 Block State Table](#532-block-state-table)
+    - [5.3.3 Biome Table](#533-biome-table)
+    - [5.3.4 Scheduled Tick Target Tables](#534-scheduled-tick-target-tables)
+  - [5.4 Sub-Chunk Section Stack](#54-sub-chunk-section-stack)
+    - [5.4.1 Section Geometry](#541-section-geometry)
+    - [5.4.2 Block State Palette and Data](#542-block-state-palette-and-data)
+    - [5.4.3 Biome Palette and Data](#543-biome-palette-and-data)
+    - [5.4.4 Nibble Lighting Arrays](#544-nibble-lighting-arrays)
+  - [5.5 Scheduled Tick Queues](#55-scheduled-tick-queues)
+  - [5.6 Block Entity Storage](#56-block-entity-storage)
+  - [5.7 Custom Metadata Extension](#57-custom-metadata-extension)
+  - [5.8 Preserved Root Tags](#58-preserved-root-tags)
+  - [5.9 Legacy Payload Compatibility (`PCHK` v1 / v2 / v3)](#59-legacy-payload-compatibility-pchk-v1--v2--v3)
 - [Chapter 6: Transaction Lifecycle & Consistency Model](#chapter-6-transaction-lifecycle--consistency-model)
   - [6.1 Read Operation Sequence](#61-read-operation-sequence)
   - [6.2 Atomic Commit Write Protocol](#62-atomic-commit-write-protocol)
@@ -150,6 +158,7 @@ A PUMP region container file encapsulates data for up to $1024$ chunks.
 * **File Naming Convention:** The container file name **SHALL** match the pattern:
   $$\text{r.}X_{\text{region}}\text{.}Z_{\text{region}}\text{.pump}$$
   Where $X_{\text{region}}$ and $Z_{\text{region}}$ are the decimal integer representations of the region coordinates.
+* **World Directory Layout:** In Minecraft 26.2+ worlds, `.pump` containers reside under `dimensions/<namespace>/<dimension>/region/` for terrain chunks and `dimensions/<namespace>/<dimension>/entities/` for entity chunks (and in `region/`, `DIM-1/region/`, `DIM1/region/`, and corresponding `entities/` directories for pre-26.2 layouts).
 
 ### 3.2 Sector Subsystem
 
@@ -277,25 +286,41 @@ pub struct PumpChunkFrameHeader {
 * The seed parameter passed to the hash invocation **SHALL** be zero (`0`).
 * If verification fails, the reader **SHALL** abort deserialization and report a corrupted chunk fault.
 
+### 4.4 Payload Discriminator
+
+The decompressed payload inside a `.pump` chunk frame is self-identifying by its leading bytes:
+
+* **`b"PCHK"` (`0x50 0x43 0x48 0x4B`):** Native binary terrain chunk payload (Chapter 5), used in `region/` containers.
+* **`0x0A` (`TAG_Compound`):** Standard Java NBT payload, used in `entities/` containers (`entities/r.<x>.<z>.pump`) and optionally for raw NBT payloads.
+
 ---
 
-## Chapter 5: Native Chunk Payload Schema (`PCHK` v1)
+## Chapter 5: Native Chunk Payload Schema (`PCHK` v4)
 
-Upon decompression, the payload represents a serialized native chunk stream adhering to schema version 1.
+Upon decompression, the payload represents a serialized native chunk stream adhering to schema version `4`. The `.pump` region container format (`PUMP\0\0\0\1`) is unchanged from 1.0.0.
+
+Unlike `PCHK` v1/v2/v3 (which embedded raw runtime numeric block/tick IDs tied to a specific server build), `PCHK` v4 stores **chunk-local key tables** mapping compact numeric indices to Minecraft resource locations and block state properties. This keeps section storage flat and allocation-light while making every chunk self-contained and resilient to numeric registry ID shifts across Minecraft updates.
 
 ```
 Payload Binary Stream Layout:
 +-------------------------------------------------------------+
-| PumpChunkHeader (31 bytes)                                 |
+| PumpChunkHeader (31 bytes)                                  |
 +-------------------------------------------------------------+
-| Packed Heightmaps (0 to 3 * 296 bytes)                      |
+| Packed Heightmaps (u8 count + typed [i64] arrays)             |
++-------------------------------------------------------------+
+| Chunk Registry Tables (Variable)                            |
+| - Block State Table (u16 count + name/properties entries)   |
+| - Biome Table (u16 count + resource location strings)       |
+| - Block Tick Target Table (u16 count + resource locations)  |
+| - Fluid Tick Target Table (u16 count + resource locations)  |
 +-------------------------------------------------------------+
 | Section Count (u16, 2 bytes)                                |
 +-------------------------------------------------------------+
 | Serialized Sections Array (Variable)                        |
-| - Block Palette + Block States                              |
-| - Biome Palette + Biome States                              |
-| - Lighting Arrays                                           |
+| - Block Palette + Block States (indices into Block State    |
+|   Table)                                                    |
+| - Biome Palette + Biome States (indices into Biome Table)   |
+| - Lighting Arrays (full, uniform, or omitted dark)          |
 +-------------------------------------------------------------+
 | Scheduled Block Ticks Array (u32 count + entries)           |
 +-------------------------------------------------------------+
@@ -304,6 +329,8 @@ Payload Binary Stream Layout:
 | Block Entities (u32 count + length-prefixed NBTs)           |
 +-------------------------------------------------------------+
 | Custom Auxiliary Data (optional, length-prefixed NBT)       |
++-------------------------------------------------------------+
+| Preserved Root Tags (optional, length-prefixed NBT)         |
 +-------------------------------------------------------------+
 ```
 
@@ -315,11 +342,11 @@ Payload Binary Stream Layout:
 #[repr(C, packed)]
 pub struct PumpChunkHeader {
     pub magic: [u8; 4],        // Offset 0x00: ASCII "PCHK"
-    pub version: u8,           // Offset 0x04: Schema version (Must be 1)
+    pub version: u8,           // Offset 0x04: Schema version (Must be 4)
     pub data_version: i32,     // Offset 0x05: Minecraft World Data Version
     pub x: i32,                // Offset 0x09: Chunk coordinate X
     pub z: i32,                // Offset 0x0D: Chunk coordinate Z
-    pub min_section_y: i32,    // Offset 0x11: Lowest section vertical index Y
+    pub min_y: i32,            // Offset 0x11: Lowest world block Y (e.g. -64)
     pub status: u8,            // Offset 0x15: Chunk generation lifecycle state
     pub flags: u8,             // Offset 0x16: Chunk capability bitfield flags
     pub inhabited_time: u64,   // Offset 0x17: Total cumulative inhabited ticks
@@ -328,11 +355,12 @@ pub struct PumpChunkHeader {
 
 ##### Valid Usage (Implicit)
 * `magic` **SHALL** be the 4-byte sequence `b"PCHK"` (`0x50, 0x43, 0x48, 0x4B`).
-* `version` **SHALL** be `1`.
+* `version` **SHALL** be `4` for writers conforming to PUMP 1.1.0. Readers **MAY** additionally support `1`, `2`, and `3` (see [5.9](#59-legacy-payload-compatibility-pchk-v1--v2--v3)).
 * `x` and `z` **SHALL** match the coordinates specified by the region geographic location and table index:
   $$x = X_{\text{region}} \times 32 + (\mathcal{I}_{\text{chunk}} \ \& \ 31)$$
   $$z = Z_{\text{region}} \times 32 + (\mathcal{I}_{\text{chunk}} \gg 5)$$
-* `status` **SHALL** be an integer in the range $[0, 9]$, mapped according to the following enumeration:
+* `min_y` **SHALL** be the minimum block Y coordinate of the chunk (a multiple of 16, e.g. `-64` in the Overworld, `0` in the Nether and End). The lowest section index is $\text{min\_y} / 16$.
+* `status` **SHALL** be an integer in the range $[0, 10]$, mapped according to the following enumeration:
 
 | Value | Status Identifier | Description |
 | :--- | :--- | :--- |
@@ -346,38 +374,130 @@ pub struct PumpChunkHeader {
 | `7` | `Light` | Section lighting solved. |
 | `8` | `Spawn` | Entity/mob spawning constraints satisfied. |
 | `9` | `Full` | Chunk is completely generated. |
+| `10` | `NoiseBiomes` | Noise-stage biome sampling completed. |
 
 ##### Chunk Flags Bitmask Definition
 
 | Bit Index | Mask | Identifier | Semantics |
 | :--- | :--- | :--- | :--- |
 | Bit 0 | `0x01` | `LIGHT_CORRECT` | Chunk lighting is fully solved and validated. |
-| Bit 1 | `0x02` | `HAS_WORLD_SURFACE` | World surface heightmap is present in stream. |
-| Bit 2 | `0x04` | `HAS_MOTION_BLOCKING` | Motion blocking heightmap is present in stream. |
-| Bit 3 | `0x08` | `HAS_MOTION_BLOCKING_NO_LEAVES` | Motion blocking (no leaves) heightmap is present. |
+| Bits 1..3 | `0x0E` | `RESERVED` | **SHALL** be zero (`0`) in `PCHK` v4 (formerly fixed heightmap flags in v1/v2/v3). |
 | Bit 4 | `0x10` | `HAS_CUSTOM_DATA` | Trailing custom NBT data block is present. |
-| Bits 5..7| `0xE0` | `RESERVED` | **SHALL** be zero (`0`). |
+| Bit 5 | `0x20` | `HAS_PRESERVED_TAGS` | Trailing unmodeled Anvil root tags NBT block is present. |
+| Bits 6..7 | `0xC0` | `RESERVED` | **SHALL** be zero (`0`). |
 
 ---
 
 ### 5.2 Packed Heightmaps
 
-If any heightmap flag bits (`0x02`, `0x04`, `0x08`) are asserted, the corresponding heightmap arrays **SHALL** appear immediately following the `PumpChunkHeader` in ascending bit order:
+Immediately following `PumpChunkHeader`, heightmaps are serialized as a counted list of typed, variable-length `i64` arrays:
 
-1. `WorldSurface` (if `flags & 0x02 != 0`)
-2. `MotionBlocking` (if `flags & 0x04 != 0`)
-3. `MotionBlockingNoLeaves` (if `flags & 0x08 != 0`)
+```rust
+pub heightmap_count: u8; // Maximum: 16
 
-* Each heightmap consists of exactly **37 signed 64-bit integers** (`[i64; 37]`, 296 bytes).
-* The 37 64-bit integers represent 256 9-bit elevation values packed continuously:
-  $$\text{Total Bits} = 256 \times 9 = 2304 \text{ bits} = 36 \times 64 \text{ bits}$$
-  The array length is padded to 37 entries to maintain direct parity with Minecraft's heightmap structures.
+pub struct PumpHeightmapEntry {
+    pub kind: u8,          // Heightmap type identifier
+    pub long_count: u16,   // Number of i64 entries (e.g. 37 for 9-bit / 384-block height)
+    pub data: Vec<i64>,    // Length: long_count
+}
+```
+
+| Value | Identifier | Anvil NBT Key |
+| :--- | :--- | :--- |
+| `0` | `WorldSurface` | `WORLD_SURFACE` |
+| `1` | `WorldSurfaceWg` | `WORLD_SURFACE_WG` |
+| `2` | `OceanFloor` | `OCEAN_FLOOR` |
+| `3` | `OceanFloorWg` | `OCEAN_FLOOR_WG` |
+| `4` | `MotionBlocking` | `MOTION_BLOCKING` |
+| `5` | `MotionBlockingNoLeaves` | `MOTION_BLOCKING_NO_LEAVES` |
+
+##### Valid Usage (Implicit)
+* `heightmap_count` **SHALL NOT** exceed `16`.
+* `long_count` **SHALL NOT** exceed `PUMP_MAX_HEIGHTMAP_LONGS` (`256`).
+* Standard Overworld heightmaps (height 384, 9 bits per column) store `long_count = 37` (`[i64; 37]`, 296 bytes). Custom datapack dimensions taller than 511 blocks store the corresponding bit-packed length without changing the schema.
+* Readers **SHALL** skip unrecognized `kind` values by advancing past `long_count * 8` bytes.
 
 ---
 
-### 5.3 Sub-Chunk Section Stack
+### 5.3 Chunk Registry Tables
 
-Directly follows the heightmaps:
+Immediately following the packed heightmaps, `PCHK` v4 encodes four chunk-local key tables in fixed order. All section palettes and scheduled ticks reference entries in these tables by zero-based `u16` index.
+
+#### 5.3.1 String Encoding (`PumpString`)
+
+```rust
+pub struct PumpString {
+    pub len: u16,        // Byte length of UTF-8 string (Max: 1024)
+    pub bytes: Vec<u8>,  // Valid UTF-8 bytes, not null-terminated
+}
+```
+
+##### Valid Usage (Implicit)
+* `bytes` **SHALL** be valid UTF-8 and **SHALL NOT** contain null bytes (`0x00`).
+* `len` **SHALL NOT** exceed `PUMP_MAX_STRING_BYTES` (`1024`).
+* Resource locations **SHOULD** use canonical namespace-qualified form (e.g. `"minecraft:stone"`). Readers **SHALL** treat an unprefixed identifier (containing no `':'`) as belonging to the `"minecraft"` namespace.
+
+#### 5.3.2 Block State Table
+
+Lists every distinct block state referenced by any section in this chunk:
+
+```rust
+pub struct PumpBlockProperty {
+    pub key: PumpString,   // Property name (e.g. "axis")
+    pub value: PumpString, // Property value (e.g. "y")
+}
+
+pub struct PumpBlockStateEntry {
+    pub name: PumpString,                    // Block resource location (e.g. "minecraft:oak_log")
+    pub property_count: u8,                  // Number of properties (Max: 64)
+    pub properties: Vec<PumpBlockProperty>,  // Length: property_count
+}
+
+pub struct PumpBlockStateTable {
+    pub count: u16,                          // Number of unique block states in chunk
+    pub entries: Vec<PumpBlockStateEntry>,   // Length: count
+}
+```
+
+##### Valid Usage (Implicit)
+* `property_count` **SHALL NOT** exceed `PUMP_MAX_BLOCK_PROPERTIES` (`64`).
+* Writers **SHOULD** omit duplicate entries and emit properties in deterministic order.
+* If a reader encounters an unknown block name, it **MAY** fall back to `"minecraft:air"` (or preserve it during transcoding). If a known block is missing a property added in a newer version, readers **SHALL** use that property's default value.
+
+#### 5.3.3 Biome Table
+
+Lists every distinct biome referenced by any section in this chunk:
+
+```rust
+pub struct PumpBiomeTable {
+    pub count: u16,              // Number of unique biomes in chunk
+    pub entries: Vec<PumpString>, // Biome resource locations (e.g. "minecraft:plains")
+}
+```
+
+#### 5.3.4 Scheduled Tick Target Tables
+
+Lists every distinct block and fluid target referenced by the chunk's scheduled tick queues:
+
+```rust
+pub struct PumpBlockTable {
+    pub count: u16,               // 0 when block_tick_count == 0
+    pub entries: Vec<PumpString>, // Block resource locations
+}
+
+pub struct PumpFluidTable {
+    pub count: u16,               // 0 when fluid_tick_count == 0
+    pub entries: Vec<PumpString>, // Fluid resource locations
+}
+```
+
+`PumpBlockTable` appears immediately after `PumpBiomeTable`, followed by `PumpFluidTable`. When a chunk has no scheduled ticks of a given kind, its table consists solely of `count = 0` (2 bytes).
+
+---
+
+### 5.4 Sub-Chunk Section Stack
+
+Directly follows `PumpFluidTable`:
 
 ```rust
 pub section_count: u16; // Number of vertical sections (Max: 256)
@@ -385,17 +505,17 @@ pub section_count: u16; // Number of vertical sections (Max: 256)
 
 Sections are serialized in strictly ascending vertical order:
 
-$$Y \in [\text{min\_section\_y}, \ \text{min\_section\_y} + \text{section\_count} - 1]$$
+$$Y_{\text{section}} \in \left[\frac{\text{min\_y}}{16}, \ \frac{\text{min\_y}}{16} + \text{section\_count} - 1\right]$$
 
-#### 5.3.1 Section Geometry
+#### 5.4.1 Section Geometry
 
 Each section represents a $16 \times 16 \times 16$ block grid ($4096$ block positions) and a $4 \times 4 \times 4$ biome grid ($64$ biome positions).
 
 ---
 
-#### 5.3.2 Block State Palette and Data
+#### 5.4.2 Block State Palette and Data
 
-The block states for each section are serialized using one of three modes, denoted by a leading `u8 mode` tag.
+The block states for each section are serialized using one of three modes, denoted by a leading `u8 mode` tag. Every `state_index` is a zero-based index into the chunk's `PumpBlockStateTable`.
 
 ##### Mode 0: Homogeneous Palette
 
@@ -404,8 +524,8 @@ Used when all 4096 blocks within the section share a single state.
 ```rust
 #[repr(C, packed)]
 pub struct PumpBlockHomogeneous {
-    pub mode: u8,            // Must be 0
-    pub block_state_id: u16, // Global Minecraft Block State ID
+    pub mode: u8,         // Must be 0
+    pub state_index: u16, // Index into PumpBlockStateTable
 }
 ```
 
@@ -414,24 +534,19 @@ pub struct PumpBlockHomogeneous {
 Used when the section contains between 1 and 256 unique block states ($1 \le N \le 256$).
 
 ```rust
-#[repr(C, packed)]
-pub struct PumpBlockPaletteEntry {
-    pub block_state_id: u16, // Global Minecraft Block State ID
-    pub block_count: u16,    // Frequency count in section
-}
-
 pub struct PumpBlockIndexed {
     pub mode: u8,            // Must be 1
     pub palette_len: u16,    // Number of unique states (N in 1..=256)
-    pub palette: Vec<PumpBlockPaletteEntry>, // Length: palette_len
-    pub indices: [u8; 4096], // Indices into palette array, ordered (Y, Z, X)
+    pub palette: Vec<u16>,   // Length: palette_len (indices into PumpBlockStateTable)
+    pub indices: [u8; 4096], // Indices into section palette array, ordered (Y, Z, X)
 }
 ```
 
 ##### Valid Usage (Implicit)
 * `palette_len` **SHALL** be in the range $[1, 256]$.
+* Every `state_index` in `palette` **SHALL** be strictly less than `PumpBlockStateTable.count`.
 * Every index in `indices` **SHALL** be strictly less than `palette_len`.
-* The sum of all `block_count` fields in `palette` **SHALL** equal $4096$.
+* Frequency counts are derived from `indices` during deserialization and are not stored on disk.
 
 ##### Mode 2: Dense Storage
 
@@ -440,46 +555,49 @@ Used when the section contains more than 256 distinct block states.
 ```rust
 pub struct PumpBlockDense {
     pub mode: u8,            // Must be 2
-    pub states: [u16; 4096], // Direct global Block State IDs, ordered (Y, Z, X)
+    pub states: [u16; 4096], // Direct indices into PumpBlockStateTable, ordered (Y, Z, X)
 }
 ```
 
+##### Valid Usage (Implicit)
+* Every entry in `states` **SHALL** be strictly less than `PumpBlockStateTable.count`.
+
 ---
 
-#### 5.3.3 Biome Palette and Data
+#### 5.4.3 Biome Palette and Data
 
-Immediately follows the section's block data. Biomes are sampled on a $4 \times 4 \times 4$ grid ($64$ cells).
+Immediately follows the section's block data. Biomes are sampled on a $4 \times 4 \times 4$ grid ($64$ cells). Every `biome_index` is a zero-based index into the chunk's `PumpBiomeTable`.
 
 ##### Mode 0: Homogeneous Biome
 
 ```rust
 #[repr(C, packed)]
 pub struct PumpBiomeHomogeneous {
-    pub mode: u8,     // Must be 0
-    pub biome_id: u8, // Global Biome Registry ID
+    pub mode: u8,         // Must be 0
+    pub biome_index: u16, // Index into PumpBiomeTable
 }
 ```
 
-##### Mode 1: Heterogeneous Biome Palette
+##### Mode 1: Indexed Biome Palette
 
 ```rust
-#[repr(C, packed)]
-pub struct PumpBiomePaletteEntry {
-    pub biome_id: u8,     // Global Biome Registry ID
-    pub biome_count: u16, // Frequency count in section
-}
-
-pub struct PumpBiomeHeterogeneous {
+pub struct PumpBiomeIndexed {
     pub mode: u8,         // Must be 1
     pub palette_len: u8,  // Number of unique biomes (M in 1..=64)
-    pub palette: Vec<PumpBiomePaletteEntry>, // Length: palette_len
-    pub biomes: [u8; 64], // Direct biome IDs, ordered (Y, Z, X)
+    pub palette: Vec<u16>, // Length: palette_len (indices into PumpBiomeTable)
+    pub indices: [u8; 64], // Indices into section palette array, ordered (Y, Z, X)
 }
 ```
+
+##### Valid Usage (Implicit)
+* `palette_len` **SHALL** be in the range $[1, 64]$.
+* Every `biome_index` in `palette` **SHALL** be strictly less than `PumpBiomeTable.count`.
+* Every index in `indices` **SHALL** be strictly less than `palette_len`.
+* Frequency counts are derived from `indices` during deserialization and are not stored on disk.
 
 ---
 
-#### 5.3.4 Nibble Lighting Arrays
+#### 5.4.4 Nibble Lighting Arrays
 
 Immediately follows the section's biome data:
 
@@ -487,56 +605,66 @@ Immediately follows the section's biome data:
 pub light_flags: u8;
 ```
 
-* **Bit 0 (`0x01`):** `HAS_BLOCK_LIGHT`
-* **Bit 1 (`0x02`):** `HAS_SKY_LIGHT`
+| Bit Index | Mask | Identifier | Payload |
+| :--- | :--- | :--- | :--- |
+| Bit 0 | `0x01` | `BLOCK_LIGHT_FULL` | 2048-byte nibble array (`[u8; 2048]`) |
+| Bit 1 | `0x02` | `SKY_LIGHT_FULL` | 2048-byte nibble array (`[u8; 2048]`) |
+| Bit 2 | `0x04` | `BLOCK_LIGHT_UNIFORM` | Single `u8` light level in $[0, 15]$ |
+| Bit 3 | `0x08` | `SKY_LIGHT_UNIFORM` | Single `u8` light level in $[0, 15]$ |
+| Bits 4..7 | `0xF0` | `RESERVED` | **SHALL** be zero (`0`) |
 
-If `HAS_BLOCK_LIGHT` is asserted, exactly **2048 bytes** (`[u8; 2048]`) follow, representing 4096 4-bit nibbles for block light levels.
+Block light payload (if present) precedes sky light payload (if present).
 
-If `HAS_SKY_LIGHT` is asserted, exactly **2048 bytes** (`[u8; 2048]`) follow, representing 4096 4-bit nibbles for sky light levels.
+##### Valid Usage (Implicit)
+* `BLOCK_LIGHT_FULL` and `BLOCK_LIGHT_UNIFORM` **SHALL NOT** both be set simultaneously.
+* `SKY_LIGHT_FULL` and `SKY_LIGHT_UNIFORM` **SHALL NOT** both be set simultaneously.
+* A uniform light level byte **SHALL** be in the range $[0, 15]$.
+* If neither the Full nor Uniform bit is set for a layer, all 4096 light levels in that section are implicitly zero (dark).
 
-Nibbles are packed such that:
+For Full arrays, nibbles are packed such that:
 * Low nibble (`byte & 0x0F`): Even block linear index $2k$.
 * High nibble (`(byte >> 4) & 0x0F`): Odd block linear index $2k + 1$.
 
-If a flag bit is not set, all lighting levels for that category are implicitly zero.
-
 ---
 
-### 5.4 Scheduled Tick Queues
+### 5.5 Scheduled Tick Queues
 
 Following all section definitions, scheduled ticks are serialized as two sequential length-prefixed arrays:
 
-#### 5.4.1 Scheduled Block Ticks
+#### 5.5.1 Scheduled Block Ticks
 
 ```rust
 pub block_tick_count: u32; // Maximum: 65,536
 ```
 
-Followed by `block_tick_count` records of 16 bytes:
+Followed by `block_tick_count` records of 19 bytes:
 
 ```rust
 #[repr(C, packed)]
 pub struct PumpScheduledTick {
-    pub x: i32,         // Absolute World Coordinate X
-    pub y: i32,         // Absolute World Coordinate Y
-    pub z: i32,         // Absolute World Coordinate Z
-    pub delay: u8,      // Remaining execution tick delay
-    pub priority: i8,   // Priority level (-3 to 3)
-    pub target_id: u16, // Numeric Block or Fluid ID
+    pub x: i32,            // Absolute World Coordinate X
+    pub y: i32,            // Absolute World Coordinate Y
+    pub z: i32,            // Absolute World Coordinate Z
+    pub delay: i32,        // Remaining execution tick delay (matches vanilla NBT `t`)
+    pub priority: i8,      // Priority level (-3 to 3)
+    pub target_index: u16, // Index into PumpBlockTable (or PumpFluidTable)
 }
 ```
 
-#### 5.4.2 Scheduled Fluid Ticks
+##### Valid Usage (Implicit)
+* For block ticks, `target_index` **SHALL** be strictly less than `PumpBlockTable.count`.
+
+#### 5.5.2 Scheduled Fluid Ticks
 
 ```rust
 pub fluid_tick_count: u32; // Maximum: 65,536
 ```
 
-Followed by `fluid_tick_count` records of 16 bytes using the `PumpScheduledTick` structure layout.
+Followed by `fluid_tick_count` records of 19 bytes using `PumpScheduledTick`, where `target_index` **SHALL** be strictly less than `PumpFluidTable.count`.
 
 ---
 
-### 5.5 Block Entity Storage
+### 5.6 Block Entity Storage
 
 Following scheduled fluid ticks, block entities are stored as an array of length-prefixed unnamed Java NBT Compound tags:
 
@@ -559,9 +687,9 @@ pub struct PumpBlockEntityEntry {
 
 ---
 
-### 5.6 Custom Metadata Extension
+### 5.7 Custom Metadata Extension
 
-If bit 4 (`0x10`) of `PumpChunkHeader.flags` is asserted, the end of the stream **SHALL** contain an arbitrary auxiliary NBT data block:
+If bit 4 (`0x10`, `HAS_CUSTOM_DATA`) of `PumpChunkHeader.flags` is asserted, an auxiliary NBT data block follows block entities:
 
 ```rust
 pub custom_data_length: u32;   // Length of custom NBT payload
@@ -569,6 +697,27 @@ pub custom_data_nbt: Vec<u8>,  // Unnamed TAG_Compound payload
 ```
 
 Conforming readers **SHALL** preserve this compound across transcoding and write cycles to avoid stripping plugin or mod metadata.
+
+---
+
+### 5.8 Preserved Root Tags
+
+If bit 5 (`0x20`, `HAS_PRESERVED_TAGS`) of `PumpChunkHeader.flags` is asserted, a trailing NBT data block follows custom metadata (or block entities if `HAS_CUSTOM_DATA` is clear):
+
+```rust
+pub preserved_tags_length: u32;  // Length of preserved NBT payload
+pub preserved_tags_nbt: Vec<u8>, // Unnamed TAG_Compound payload
+```
+
+This compound stores unmodeled Anvil root tags (such as `carving_mask`, `structures`, or `blending_data`) so that round-tripping `Anvil -> PUMP -> Anvil` does not drop data that a server does not natively model.
+
+---
+
+### 5.9 Legacy Payload Compatibility (`PCHK` v1 / v2 / v3)
+
+`PCHK` v1, v2, and v3 omitted the unified Chunk Registry Tables ([5.3](#53-chunk-registry-tables)), used header flag bits 1..3 for fixed 37-long heightmaps, stored redundant `block_count`/`biome_count` fields in Mode 1 palettes, stored raw numeric runtime IDs directly in section palettes (`block_state_id: u16`, `biome_id: u8`), stored raw biome IDs in Mode 1's 64-byte grid rather than palette indices, and used 16-byte scheduled tick records with `delay: u8` and raw numeric `block_id`/`fluid_id: u16`. `PCHK` v2 added uniform lighting flags (`0x04`, `0x08`) and `HAS_PRESERVED_TAGS` (`0x20`). `PCHK` v3 added a custom biome name table after heightmaps for non-vanilla plugin/datapack biomes.
+
+Because numeric block and tick IDs are only valid for the exact `data_version` and registry order that wrote them, `PCHK` v1, v2, and v3 are **DEPRECATED** as of PUMP 1.1.0. Conforming readers **MAY** still decode `v1`/`v2`/`v3` payloads matching their current `data_version` and **SHOULD** re-encode them as `v4` on save (or via offline conversion).
 
 ---
 
@@ -651,6 +800,9 @@ Conforming implementations **SHALL** enforce the following structural bounds dur
 | Identifier | Maximum Upper Bound | Action on Violation |
 | :--- | :--- | :--- |
 | `PUMP_MAX_DECOMPRESSED_CHUNK_BYTES` | $67,108,864$ ($64\text{ MiB}$) | Immediately reject frame prior to decompression. |
+| `PUMP_MAX_STRING_BYTES` | $1,024$ bytes | Reject payload; abort parsing. |
+| `PUMP_MAX_BLOCK_PROPERTIES` | $64$ properties | Reject payload; abort parsing. |
+| `PUMP_MAX_HEIGHTMAP_LONGS` | $256$ longs | Reject payload; abort parsing. |
 | `PUMP_MAX_SECTIONS` | $256$ sections | Reject payload; abort parsing. |
 | `PUMP_MAX_TICKS` | $65,536$ ticks | Reject payload; abort parsing. |
 | `PUMP_MAX_BLOCK_ENTITIES` | $65,536$ entities | Reject payload; abort parsing. |
@@ -673,8 +825,12 @@ pub const PUMP_HEADER_SECTORS: usize = 33;
 pub const PUMP_HEADER_BYTES: usize = PUMP_HEADER_SECTORS * PUMP_SECTOR_SIZE;
 pub const PUMP_CHUNK_COUNT: usize = 1024;
 pub const PUMP_MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
+pub const PUMP_MAX_STRING_BYTES: usize = 1024;
+pub const PUMP_MAX_BLOCK_PROPERTIES: usize = 64;
+pub const PUMP_MAX_HEIGHTMAP_LONGS: usize = 256;
 pub const PUMP_SIGNATURE: [u8; 8] = *b"PUMP\x00\x00\x00\x01";
 pub const PUMP_CHUNK_MAGIC: [u8; 4] = *b"PCHK";
+pub const PUMP_CHUNK_VERSION: u8 = 4;
 
 /// Sector 0: Container Superblock (256 bytes)
 #[repr(C, packed)]
@@ -711,22 +867,22 @@ pub struct PumpChunkHeader {
     pub data_version: i32,
     pub x: i32,
     pub z: i32,
-    pub min_section_y: i32,
+    pub min_y: i32,
     pub status: u8,
     pub flags: u8,
     pub inhabited_time: u64,
 }
 
-/// Scheduled Block or Fluid Tick Record (16 bytes)
+/// Scheduled Block or Fluid Tick Record (19 bytes)
 #[repr(C, packed)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PumpScheduledTick {
     pub x: i32,
     pub y: i32,
     pub z: i32,
-    pub delay: u8,
+    pub delay: i32,
     pub priority: i8,
-    pub target_id: u16,
+    pub target_index: u16,
 }
 ```
 
@@ -736,12 +892,15 @@ pub struct PumpScheduledTick {
 
 Conversion between Anvil (`.mca`) and PUMP (`.pump`) **SHALL** preserve the following equivalences:
 
-1. **Section Palette Translation:**
-   * Anvil's string-based block state compound definitions (`Name` + `Properties`) map directly to the numeric `block_state_id: u16` defined in the server's global state registry for the corresponding `data_version`.
-   * Unindexed/dense Anvil sub-chunks are packed into Mode 1 (Indexed) or Mode 2 (Dense) PUMP sections.
+1. **Block State Table Translation:**
+   * Anvil's string-based block state compound definitions (`Name` + `Properties`) map 1:1 to `PumpBlockStateEntry` entries in the chunk's `PumpBlockStateTable`, independent of runtime numeric block state IDs.
+   * Section palettes reference entries in `PumpBlockStateTable` via Mode 0 (Homogeneous), Mode 1 (Indexed), or Mode 2 (Dense).
 2. **Biome Preservation:**
-   * Anvil biome palette strings map to 8-bit numeric IDs.
-3. **Lighting Data:**
-   * Nibble arrays in Anvil sub-chunks (`BlockLight`, `SkyLight`) map directly to the 2048-byte nibble arrays in PUMP.
-4. **Auxiliary Root Data:**
-   * Non-standard compound tags in Anvil chunks (such as custom mod parameters or Forge capabilities) that have no counterpart in `PCHK` **SHALL** be preserved in the `custom_data` NBT compound tag.
+   * Anvil biome palette strings map 1:1 to `PumpBiomeTable` entries, referenced by section biome palettes (Mode 0 or Mode 1).
+3. **Scheduled Tick Preservation:**
+   * Anvil scheduled block and fluid tick resource locations (`i`) map 1:1 to `PumpBlockTable` and `PumpFluidTable` entries.
+4. **Lighting Data:**
+   * Nibble arrays in Anvil sub-chunks (`BlockLight`, `SkyLight`) map to Full, Uniform, or omitted Dark light layers in PUMP.
+5. **Auxiliary & Preserved Root Data:**
+   * Plugin/server custom data (`PumpkinCustomData` / `BukkitValues`) is stored in `custom_data` (`HAS_CUSTOM_DATA`).
+   * Unmodeled Anvil root tags (such as `carving_mask`, `structures`, or mod tags) **SHALL** be preserved in `preserved_tags` (`HAS_PRESERVED_TAGS`).
